@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Alien Defender — игра про пришельцев</title>
+  <style>
+    :root{
+      --bg:#0b1220;
+      --panel:#0f1724;
+      --accent:#6ee7b7;
+      --danger:#ff6b6b;
+      --muted:#9aa4b2;
+    }
+    html,body{height:100%;margin:0;background:linear-gradient(180deg,var(--bg),#06101a);font-family:Inter,Segoe UI,Roboto,"Helvetica Neue",Arial}
+    .wrap{display:flex;flex-direction:column;align-items:center;gap:12px;padding:16px;box-sizing:border-box}
+    canvas{background:linear-gradient(180deg,#07121a 0%, #031018 100%);border-radius:12px;box-shadow:0 8px 30px rgba(2,6,23,.7);max-width:100%;height:auto}
+    .hud{display:flex;gap:12px;align-items:center;color:var(--muted);font-size:14px}
+    .btn{background:var(--panel);color:white;padding:8px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.03);cursor:pointer}
+    .center{display:flex;gap:8px;flex-direction:column;align-items:center}
+    .title{color:var(--accent);font-weight:700;font-size:20px}
+    .controls{color:var(--muted);font-size:13px}
+    .small{font-size:12px;color:var(--muted)}
+    .overlay{position:absolute;left:0;right:0;top:0;bottom:0;display:flex;align-items:center;justify-content:center;pointer-events:none}
+    .panel{background:rgba(7,14,20,.7);padding:14px;border-radius:12px;color:white;pointer-events:auto;box-shadow:0 12px 40px rgba(2,6,23,.6);min-width:260px}
+    .panel p{margin:6px 0}
+    .row{display:flex;gap:8px;justify-content:center}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="center">
+      <div class="title">Alien Defender</div>
+      <div class="controls">Move: ← → or A/D — Shoot: Space — Pause: P</div>
+    </div>
+
+    <canvas id="game" width="720" height="480"></canvas>
+
+    <div class="hud">
+      <div>Score: <span id="score">0</span></div>
+      <div>|</div>
+      <div>Lives: <span id="lives">3</span></div>
+      <div>|</div>
+      <div>Wave: <span id="wave">1</span></div>
+      <div style="margin-left:12px"><button id="btnRestart" class="btn">Restart</button></div>
+    </div>
+
+    <div class="small">Простая аркадная игра: отбивайся от пришельцев, улучшайся по волнам.</div>
+  </div>
+
+  <!-- Overlay for messages -->
+  <div id="overlay" class="overlay" style="position:fixed;top:0;left:0;right:0;bottom:0;display:none;align-items:center;justify-content:center">
+    <div class="panel" id="panel">
+      <h3 id="panelTitle">Paused</h3>
+      <p id="panelText">Press Space to start</p>
+      <div class="row">
+        <button class="btn" id="startBtn">Start / Resume</button>
+        <button class="btn" id="menuRestart">Restart</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // GAME: Alien Defender
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const scoreEl = document.getElementById('score');
+    const livesEl = document.getElementById('lives');
+    const waveEl  = document.getElementById('wave');
+    const overlay = document.getElementById('overlay');
+    const panelTitle = document.getElementById('panelTitle');
+    const panelText = document.getElementById('panelText');
+    const startBtn = document.getElementById('startBtn');
+    const menuRestart = document.getElementById('menuRestart');
+    const btnRestart = document.getElementById('btnRestart');
+
+    // Game state
+    let width = canvas.width, height = canvas.height;
+    let keys = {};
+    let bullets = [];
+    let aliens = [];
+    let explosions = [];
+    let score = 0, lives = 3, wave = 1;
+    let running = false, paused = true;
+    let spawnTimer = 0;
+    let alienSpeedBase = 0.6;
+
+    // Player
+    const player = {
+      x: width/2,
+      y: height - 40,
+      w: 36,
+      h: 16,
+      speed: 4.2,
+      cooldown: 0,
+    };
+
+    // Helpers
+    function rand(min,max){ return Math.random()*(max-min)+min; }
+    function rectsIntersect(a,b){
+      return !(a.x + a.w < b.x || a.x > b.x + b.w || a.y + a.h < b.y || a.y > b.y + b.h);
+    }
+
+    // Controls
+    window.addEventListener('keydown', e => {
+      keys[e.key.toLowerCase()] = true;
+      if(e.key === ' '){ e.preventDefault(); } // prevent page scroll
+      if(e.key.toLowerCase() === 'p') togglePause();
+      if(e.key === 'Escape') showMenu();
+    });
+    window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+
+    // Resize handling (keeps canvas logical size; CSS scales on small screens)
+    function adaptCanvas(){
+      const scale = Math.min(window.innerWidth - 32, 900);
+      canvas.style.width = Math.max(300, scale) + 'px';
+    }
+    window.addEventListener('resize', adaptCanvas);
+    adaptCanvas();
+
+    // Game functions
+    function startGame(){
+      score = 0; lives = 3; wave = 1; bullets = []; aliens = []; explosions = [];
+      alienSpeedBase = 0.6;
+      spawnWave();
+      paused = false; running = true; hideMenu();
+    }
+
+    function spawnWave(){
+      aliens = [];
+      const rows = Math.min(4, 1 + Math.floor(wave/2));
+      const cols = 6 + Math.min(6, wave);
+      const margin = 40;
+      const startX = (width - (cols*48 - 12)) / 2;
+      for(let r=0;r<rows;r++){
+        for(let c=0;c<cols;c++){
+          const a = {
+            x: startX + c * 48 + rand(-6,6),
+            y: margin + r * 44 + rand(-6,6),
+            w: 32,
+            h: 22,
+            vx: (Math.random() < .5 ? -1 : 1) * (alienSpeedBase + wave*0.05 + Math.random()*0.2),
+            health: 1 + Math.floor(wave/4),
+            type: Math.random() < 0.15 ? 'big' : 'normal',
+            shootCooldown: rand(60,240)
+          };
+          aliens.push(a);
+        }
+      }
+      waveEl.textContent = wave;
+    }
+
+    function spawnSmallExpl(x,y,power=1){
+      explosions.push({x,y,t:0,power});
+    }
+
+    function update(){
+      if(paused) return;
+      // Player movement
+      if((keys['arrowleft'] || keys['a'])) player.x -= player.speed;
+      if((keys['arrowright']|| keys['d'])) player.x += player.speed;
+      player.x = Math.max(18, Math.min(width - 18, player.x));
+
+      // Shooting
+      if(keys[' '] && player.cooldown <= 0){
+        bullets.push({x: player.x, y: player.y - 18, vy: -8, w:6, h:12, from:'player'});
+        player.cooldown = 12; // rate of fire
+      }
+      if(player.cooldown > 0) player.cooldown--;
+
+      // Update bullets
+      bullets.forEach(b => {
+        b.y += b.vy;
+      });
+      bullets = bullets.filter(b => b.y > -20 && b.y < height + 20);
+
+      // Update aliens
+      aliens.forEach(a => {
+        a.x += a.vx;
+        // bounce on edges
+        if(a.x < 6 || a.x + a.w > width - 6){ a.vx *= -1; a.y += 10; }
+        a.shootCooldown--;
+        if(a.shootCooldown <= 0 && Math.random() < 0.5){
+          // alien shoots
+          bullets.push({x:a.x + a.w/2, y:a.y + a.h + 6, vy: 3 + Math.random()*1.5, w:6, h:10, from:'alien'});
+          a.shootCooldown = rand(120, 320) - wave*8;
+        }
+      });
+
+      // Collisions: player bullets vs aliens
+      bullets.forEach(b => {
+        if(b.from === 'player'){
+          for(let i = aliens.length-1;i>=0;i--){
+            const a = aliens[i];
+            if(rectsIntersect({x:b.x-b.w/2,y:b.y-b.h/2,w:b.w,h:b.h}, a)){
+              a.health--;
+              b.toRemove = true;
+              if(a.health <= 0){
+                // kill
+                spawnSmallExpl(a.x + a.w/2, a.y + a.h/2, 1);
+                score += (a.type === 'big' ? 40 : 10);
+                aliens.splice(i,1);
+              } else {
+                score += 6;
+              }
+              break;
+            }
+          }
+        } else {
+          // alien bullet vs player
+          if(rectsIntersect({x:b.x-b.w/2,y:b.y-b.h/2,w:b.w,h:b.h}, {x:player.x-18,y:player.y-12,w:36,h:24})){
+            b.toRemove = true;
+            hitPlayer();
+          }
+        }
+      });
+
+      bullets = bullets.filter(b => !b.toRemove);
+
+      // Explosions (visual)
+      explosions.forEach(e => e.t++);
+      explosions = explosions.filter(e => e.t < 24);
+
+      // Aliens reach bottom -> damage
+      for(let i=0;i<aliens.length;i++){
+        if(aliens[i].y + aliens[i].h >= player.y - 8){
+          // alien hit base
+          aliens.splice(i,1);
+          i--;
+          hitPlayer();
+        }
+      }
+
+      // If all aliens dead -> next wave after short delay
+      if(aliens.length === 0 && running){
+        wave++;
+        alienSpeedBase += 0.08;
+        spawnWave();
+      }
+
+      // Update HUD
+      scoreEl.textContent = score;
+      livesEl.textContent = lives;
+
+      // Game over?
+      if(lives <= 0){
+        running = false;
+        paused = true;
+        showMenu('Game Over', 'Your score: ' + score + '. Press Start to try again.');
+      }
+    }
+
+    function hitPlayer(){
+      spawnSmallExpl(player.x, player.y - 6, 2);
+      lives--;
+      // brief invulnerability or push player to center
+      player.x = width/2;
+      // small score penalty
+      score = Math.max(0, score - 10);
+    }
+
+    function draw(){
+      // clear
+      ctx.clearRect(0,0,width,height);
+
+      // stars background
+      for(let i=0;i<60;i++){
+        const x = (i * 97) % width;
+        const y = (i * 53 + (Date.now()/60|0)) % height;
+        ctx.fillStyle = 'rgba(255,255,255,' + (0.03 + (i%7)/20) + ')';
+        ctx.fillRect((x + (Date.now()/100 % 12)) % width, y, 1,1);
+      }
+
+      // draw player (triangle ship)
+      ctx.save();
+      ctx.translate(player.x, player.y);
+      ctx.beginPath();
+      ctx.moveTo(0, -14);
+      ctx.lineTo(12, 10);
+      ctx.lineTo(-12, 10);
+      ctx.closePath();
+      ctx.fillStyle = '#9ee7c6';
+      ctx.fill();
+      ctx.restore();
+
+      // bullets
+      bullets.forEach(b => {
+        ctx.fillStyle = b.from === 'player' ? '#c6ffdd' : '#ffb3b3';
+        ctx.fillRect(b.x - b.w/2, b.y - b.h/2, b.w, b.h);
+      });
+
+      // aliens
+      aliens.forEach(a => {
+        ctx.save();
+        ctx.translate(a.x, a.y);
+        // body
+        ctx.fillStyle = a.type === 'big' ? '#a5b9ff' : '#ffd78f';
+        ctx.beginPath();
+        ctx.ellipse(a.w/2, a.h/2, a.w/2, a.h/2, 0, 0, Math.PI*2);
+        ctx.fill();
+        // eyes / details
+        ctx.fillStyle = a.type === 'big' ? '#112' : '#112';
+        ctx.fillRect(a.w/2 - 6, a.h/2 - 4, 4, 6);
+        ctx.fillRect(a.w/2 + 2, a.h/2 - 4, 4, 6);
+        ctx.restore();
+      });
+
+      // explosions
+      explosions.forEach(e => {
+        const s = 1 + e.t/6;
+        ctx.beginPath();
+        ctx.arc(e.x, e.y, s * 8 * (e.power), 0, Math.PI*2);
+        ctx.fillStyle = 'rgba(255,200,80,' + (1 - e.t/28) + ')';
+        ctx.fill();
+      });
+
+      // HUD tiny indicator
+      if(paused && running){
+        ctx.fillStyle = 'rgba(0,0,0,0.35)';
+        ctx.fillRect(6,6,140,28);
+      }
+    }
+
+    function loop(){
+      update();
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    // Pause / menu UI
+    function showMenu(title='Paused', text='Press Start or Space to resume'){
+      paused = true;
+      overlay.style.display = 'flex';
+      panelTitle.textContent = title;
+      panelText.textContent = text;
+      startBtn.textContent = running ? 'Resume' : 'Start';
+    }
+    function hideMenu(){ overlay.style.display = 'none'; }
+    function togglePause(){
+      if(!running){ startGame(); return; }
+      paused = !paused;
+      if(paused) showMenu('Paused','Game is paused — press Resume or P to continue');
+      else hideMenu();
+    }
+
+    // Buttons
+    startBtn.addEventListener('click', () => {
+      if(!running) startGame();
+      else { paused = false; hideMenu(); }
+    });
+    menuRestart.addEventListener('click', startGame);
+    btnRestart.addEventListener('click', startGame);
+
+    // Start loop
+    showMenu('Welcome', 'Press Start or Space to begin');
+    loop();
+
+    // Allow Space to start/resume
+    window.addEventListener('keydown', (e)=>{
+      if(e.key === ' '){
+        if(!running) startGame();
+        else if(paused){ paused = false; hideMenu(); }
+      }
+    });
+
+    // Mobile: simple touch controls (tap left/right bottom)
+    canvas.addEventListener('touchstart', (ev)=>{
+      const t = ev.touches[0];
+      const rect = canvas.getBoundingClientRect();
+      const x = (t.clientX - rect.left) * (canvas.width / rect.width);
+      if(x < canvas.width/2) { keys['arrowleft'] = true; } else { keys['arrowright'] = true; }
+      // quick tap to shoot if two fingers or top half
+      if(ev.touches.length > 1) keys[' '] = true;
+    }, {passive:true});
+    canvas.addEventListener('touchend', (ev)=>{
+      keys['arrowleft'] = keys['arrowright'] = keys[' '] = false;
+    });
+  </script>
+</body>
+</html>
